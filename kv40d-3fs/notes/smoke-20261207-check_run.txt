@@ -1,0 +1,8 @@
+WARN result    stop_reason=manual drained=True host_GiB=None WAF=None
+WARN curve     5 rows, period 30 s, 0 gaps > 3 periods, last host 0 GiB
+PASS models    60 rows for 10 models (curve rows 5)
+PASS t0        curve start epoch in run.log
+SKIP latency   --no-drive: collect on the storage nodes (HOWTO)
+SKIP smart     --no-drive: waf.py watch on each storage node (HOWTO)
+PASS lifetime  S 2658 (run stored 2658 new L2 objects), A 489, D 2071, bad lines 0
+check_run: OK
