@@ -1,0 +1,356 @@
+#!/bin/python3
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+from datetime import timedelta
+import signal
+import optparse
+import json
+
+# Use the system wide path default command as the default option
+nvme_command = "nvme"
+
+class SamsungLogOffset:
+    firmware_to_log = { "GEB60F20" : {"USER" : [44, 59], "NAND" : [60, 75], "log-id" : "0xD0"},
+                        "MPP44G7Q" : {"USER" : [44, 59], "NAND" : [60, 75], "log-id" : "0xD0"},
+                        "LFA60F2O" : {"USER" : [12, 27], "NAND" : [28, 43], "log-id" : "0xD0"},
+                        "LFA60F2V" : {"USER" : [12, 27], "NAND" : [28, 43], "log-id" : "0xD0"},
+                        "LEA60F21" : {"USER" : [12, 27], "NAND" : [28, 43], "log-id" : "0xD0"},
+                        "LDA63F2Q" : {"USER" : [12, 27], "NAND" : [28, 43], "log-id" : "0xD0"},
+                        "LHC50023" : {"USER" : [264, 279], "NAND" : [280, 295], "log-id" : "0xCA"},
+                        "LDD5302Q" : {"USER" : [264, 279], "NAND" : [280, 295], "log-id" : "0xCA"},
+                        "LDD5502Q" : {"USER" : [264, 279], "NAND" : [280, 295], "log-id" : "0xCA"},
+                        "LHD56029" : {"USER" : [264, 279], "NAND" : [280, 295], "log-id" : "0xCA"},
+                        "LDD5702Q" : {"USER" : [264, 279], "NAND" : [280, 295], "log-id" : "0xCA"},
+                        "LDD5902Q" : {"USER" : [264, 279], "NAND" : [280, 295], "log-id" : "0xCA"},
+                        "DEFAULT" :  {"USER" : [44, 59], "NAND" : [60, 75], "log-id" : "0xD0"}
+                      }
+
+    def __init__(self, dev):
+        self.fr = self.get_firmware_revision(dev)
+        try:
+            self.extended_smart = self.firmware_to_log[self.fr]
+        except:
+            self.extended_smart = self.firmware_to_log["DEFAULT"]
+
+    def get_firmware_revision(self, dev):
+        cmd = "{0} id-ctrl {1}".format(nvme_command, dev)
+        #print(cmd)
+        out = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for l in out.stdout.readlines():
+            if "fr " in str(l):
+                return re.split(":", str(l.strip()).replace(' ', '').strip('\''))[1]
+
+    def get_log_id(self):
+        return self.extended_smart["log-id"]
+    def get_user_offset(self):
+        return self.extended_smart["USER"]
+    def get_nand_offset(self):
+        return self.extended_smart["NAND"]
+
+class WriteStat:
+    def __init__(self, dev):
+        self.user_str = ""
+        self.nan_str = ""
+        self.dev = dev
+        pass
+
+    def get_host_writes(self):
+        return get_writes(self.user_str)
+
+    def get_physcial_writes(self):
+        return get_writes(self.nan_str)
+
+    def get_writes(self, write_type):
+        pass
+
+class SamsungWriteStat(WriteStat):
+    def __init__(self, dev):
+        super().__init__(dev)
+        self.user_str = "USER"
+        self.nan_str = "NAND"
+        self.slo = SamsungLogOffset(dev)
+        self.extended_smart = {  \
+                self.user_str: self.slo.get_user_offset(),
+                self.nan_str: self.slo.get_nand_offset()}
+
+    def get_writes(self, write_type):
+        if write_type != self.user_str and write_type != self.nan_str:
+            raise Exception("Invalid args")
+        cmd = "{0} get-log {1} --log-id={2} --log-len=512 -b".format(nvme_command, self.dev, self.slo.get_log_id())
+        #print(cmd)
+        out = subprocess.check_output(cmd, shell=True)
+        #print(out)
+        #print(f"{self.extended_smart[write_type][0]}:{self.extended_smart[write_type][1]}")
+        value = int.from_bytes(
+            out[self.extended_smart[write_type][0]:self.extended_smart[write_type][1]],
+            byteorder="little")
+        #print(value)
+        return value
+
+class OcpWriteStat(WriteStat):
+    def __init__(self, dev):
+        super().__init__(dev)
+        self.user_str = "Physical media units written"
+        self.nan_str = self.user_str
+
+    def get_writes(self, write_type):
+        value = 0
+        cmd = "{0} ocp smart-add-log {1}".format(nvme_command, self.dev)
+        out = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        value = "Not found"
+        for line in out.stdout.readlines():
+            if write_type in str(line):
+                value = int(line.decode("utf-8").split()[-1])
+                return value
+
+        raise Exception("nvme ocp command failed. You need a qemu that supports that")
+
+class MeasureWAF:
+    def __init__(self, dev):
+        self.user_writes_prev = None
+        self.nan_writes_prev = None
+        self.user_writes_init = None
+        self.nan_writes_init = None
+        self.time_stamp = None
+        self.write_stat = None
+        if self.in_vm():
+            self.write_stat = OcpWriteStat(dev)
+        else:
+            self.write_stat = SamsungWriteStat(dev)
+
+    @classmethod
+    def columns(cls):
+        return "{0},{1},{2}".format( \
+                "USER_W_INTERVAL(bytes),NAND_W_INTERVAL(bytes),WAF_INTERVAL", \
+                "USER_W_FROM_START(bytes),NAND_W_FROM_START(bytes),WAF_FROM_START", \
+                "USER_W_ALL(bytes),NAN_W_ALL(bytes)")
+
+    def in_vm(self):
+        vm_str = "Hypervisor detected"
+        cmd = "dmesg"
+        out = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for line in out.stdout.readlines():
+            if vm_str in str(line):
+                return True
+        return False
+
+    def start_interval(self):
+        self.user_writes_prev = self.write_stat.get_writes(self.write_stat.user_str)
+        self.nan_writes_prev = self.write_stat.get_writes(self.write_stat.nan_str)
+        self.user_writes_init = self.user_writes_prev
+        self.nan_writes_init = self.nan_writes_prev
+        self.time_stamp = datetime.now()
+
+    def lap_interval(self):
+        user_writes_now = self.write_stat.get_writes(self.write_stat.user_str)
+        nan_writes_now = self.write_stat.get_writes(self.write_stat.nan_str)
+
+        user_writes_interval = user_writes_now - self.user_writes_prev
+        nan_writes_interval = nan_writes_now  - self.nan_writes_prev
+        if user_writes_interval == 0:
+            waf_interval = 1
+        else:
+            waf_interval = nan_writes_interval / user_writes_interval
+
+        user_writes_from_init = user_writes_now - self.user_writes_init
+        nan_writes_from_init = nan_writes_now - self.nan_writes_init
+        if user_writes_from_init == 0:
+            waf_from_init = 1
+        else:
+            waf_from_init = nan_writes_from_init / user_writes_from_init
+
+        self.user_writes_prev = user_writes_now
+        self.nan_writes_prev = nan_writes_now
+
+        return (user_writes_interval, nan_writes_interval, waf_interval, \
+                user_writes_from_init, nan_writes_from_init, waf_from_init, \
+                user_writes_now, nan_writes_now )
+
+class MeasureUsage:
+    def __init__(self, dev, md_dev):
+        self.dev = dev
+        self.md_dev = ""
+        if md_dev != None:
+            self.md_dev = md_dev
+
+    @classmethod
+    def columns(cls):
+        return "USAGE,Allocatable(bytes),Allocated(bytes)"
+
+    def start_interval(self):
+        pass
+
+    def lap_interval(self):
+        return self.get_usage()
+
+class MeasureUsageFlexAlloc(MeasureUsage):
+    def __init__(self, dev, md_dev):
+        super().__init__(dev, md_dev)
+
+    def get_usage(self):
+        cmd = "flexalloc_print {0} {1}".format(self.dev, self.md_dev)
+        out = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for line in out.stderr.readlines():
+            if "Allocated" in str(line):
+                allocated = float(re.findall(r'\d+', str(line))[0])
+            if "Allocatable" in str(line):
+                allocatable = float(re.findall(r'\d+', str(line))[0])
+
+        return (allocated/allocatable, allocatable, allocated)
+
+class MeasureUsageNvme(MeasureUsage):
+    def __init__(self, dev, md_dev):
+        super().__init__(dev, md_dev)
+
+    def get_usage(self):
+        cmd = "{0} list --output-format=json".format(nvme_command)
+        out = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        json_out = json.loads(out.stdout.read())
+        #print(json_out)
+        for d in json_out["Devices"]:
+            if str(self.dev) in d["DevicePath"] or str(self.dev) in d["GenericPath"]:
+                allocated = float(d["UsedBytes"])
+                allocatable = float(d["PhysicalSize"])
+                return (allocated/allocatable, allocatable, allocated)
+
+        raise Exception("Error while gettin nvme usage")
+
+class MeasureMem:
+    def __init__(self):
+        pass
+
+    @classmethod
+    def columns(cls):
+        return "MEM_TOTAL(bytes),MEM_FREE(bytes),MEM_AVAIL(bytes)"
+
+    def start_interval(self):
+        pass
+
+    def lap_interval(self):
+        cmd = "cat /proc/meminfo"
+        out = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for line in out.stdout.readlines():
+            if "MemTotal:" in str(line):
+                mem_total = float(re.findall(r'\d+', str(line))[0])
+            if "MemFree:" in str(line):
+                mem_free = float(re.findall(r'\d+', str(line))[0])
+            if "MemAvailable:" in str(line):
+                mem_available = float(re.findall(r'\d+', str(line))[0])
+        return (mem_total, mem_free, mem_available)
+
+class MeasureFDPEvents:
+    def __init__(self, dev):
+        self.dev = dev
+        self.endgrp = 1
+        self.events = [
+                {"name": "Reclaim Unit Not Fully Written", "col": "RU_NOT_FULLY_WRITTEN"},
+                {"name": "RU_ACTIVE_TIME_EXCEEDED", "col": "Reclaim Unit Active Time Limit Exceeded"},
+                {"name": "CNTL_MOD_RUH", "col": "Controller Level Reset Modified Reclaim Unit Handles"},
+                {"name": "INVALID_PID", "col": "Invalid Placement Identifier"},
+                {"name": "MEDIA_REALOC", "col": "Media Reallocated"},
+                {"name": "IMPLICIT_MOD_RUH", "col": "Implicitly Modified Reclaim Unit Handle"} ]
+
+    @classmethod
+    def columns(cls):
+        cols = ""
+        for elem in self.events:
+            cols += "{0},".format(elem["col"])
+        return cols
+
+    def start_interval(self):
+        pass
+
+    def lab_interval(self):
+        accum = [0] * len(self.events)
+        cmd = "{0} fdp events {1} --endgrp-id={2}".format(nvme_command, self.dev, self.endgrp)
+        out = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for l in out.readlines():
+            for i in range(len(self.events)):
+                if self.events[i]["name"] in l:
+                    accum[i] = accum[i] + 1
+                    break
+
+        vals = ""
+        for elem in accum:
+            vals += "{0},".format(str(elem))
+
+        return vals
+
+def signal_handler(signal, frame):
+    global measurements
+    time.sleep(1)
+
+    print("{0},".format(datetime.now()), end='')
+    for m in measurements:
+        val = m.lap_interval()
+        print("{0},".format(','.join(map(str,val))), end='', flush=True)
+    print (" ", flush=True)
+    sys.exit(1)
+
+signal.signal(signal.SIGTERM, signal_handler)
+signal.signal(signal.SIGINT, signal_handler)
+
+def main():
+    parser = optparse.OptionParser()
+
+    # add options
+    parser.add_option('-d', '--dev', dest = 'dev',
+                      type = 'string',
+                      help = 'The main device to measure')
+    parser.add_option('-m', '--md_dev', dest = 'md_dev',
+                      type = 'string',
+                      help = 'The metadata device if there is one')
+    parser.add_option('-i', '--interval', dest = 'interval',
+                      type = 'int', default = 15,
+                      help = 'Intervale between each measurement')
+    parser.add_option('-f', '--flexalloc', dest = 'flexalloc',
+                      action = 'store_true', default = False)
+    parser.add_option('--fdp_events', dest = 'fdp_events',
+                      action = 'store_true', default = False)
+    (options, args) = parser.parse_args()
+
+    if options.dev == None:
+        print(parser.usage)
+        exit (1)
+
+    global measurements
+    measurements = []
+    measurements.append(MeasureWAF(options.dev))
+    measurements.append(MeasureMem())
+
+    #if (options.flexalloc):
+        #measurements.append(MeasureUsageFlexAlloc(options.dev, options.md_dev))
+    #else:
+        #measurements.append(MeasureUsageNvme(options.dev, options.md_dev))
+
+    if (options.fdp_events):
+        measurements.append(MeasureFDPEvents(options.dev))
+
+    print("TIME(ms),", end='')
+    for m in measurements:
+        print("{0},".format(m.columns()), end='', flush=True)
+        m.start_interval()
+    print(" ", flush=True)
+
+    while True:
+        try:
+            time.sleep(options.interval)
+            print("{0},".format(datetime.now()), end='')
+            for m in measurements:
+                val = m.lap_interval()
+                print("{0},".format(','.join(map(str,val))), end='', flush=True)
+
+            print (" ", flush=True)
+
+        except Exception as e:
+            print("Error : %s" % e)
+            sys.exit(1)
+
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()
+    sys.exit(0)

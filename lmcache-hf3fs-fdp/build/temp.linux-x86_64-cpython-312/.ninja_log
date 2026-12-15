@@ -1,0 +1,13 @@
+# ninja log v5
+2	135	1797180399765105975	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/lmcache_native/ttl_lock.o	f4d5b9c7d25e2bf8
+1	391	1797180400021113533	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/lmcache_native/fold.o	c2136ce0b2cea13e
+3	458	1797180400089115542	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/lmcache_native/utils.o	39204795d5d5b52d
+0	591	1797180400221119438	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/lmcache_native/bitmap.o	10ac54c596ed832a
+1	731	1797180400361123572	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/lmcache_native/periodic_event_notifier.o	a62441ac63a43046
+2	15748	1797180415337565630	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/lmcache_native/pybind.o	34a90366191bc187
+0	3780	1797180419509688671	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/storage_backends/redis/connector.o	6cdca2c40a34ab80
+0	9774	1797180425489865031	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/storage_backends/redis/pybind.o	6011d25749469eac
+0	3898	1797180429753990785	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/storage_backends/fs/connector.o	4e38ce68bfca14fa
+1	9875	1797180435718166675	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/csrc/storage_backends/fs/pybind.o	9c682730df87de24
+0	4408	1797180440482307174	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/home/smrc/lzh/lmcache-hf3fs-fdp/csrc/storage_backends/hf3fs/connector.o	8aac7323d6e4079d
+0	10981	1797180447038500522	/home/smrc/lzh/lmcache-hf3fs-fdp/build/temp.linux-x86_64-cpython-312/home/smrc/lzh/lmcache-hf3fs-fdp/csrc/storage_backends/hf3fs/pybind.o	da766e92963c6e9f
